@@ -324,7 +324,8 @@ function onMsg(m){if(!m||m.from===ME.id||(m.to&&m.to!==ME.id))return;
   if(m.t==='lobby'){NET.got=true;NET.host=m.host;NET.players=m.players;NET.cfg=m.cfg;if(!G){applyMap(NET.cfg.map||0);if(!NET.players.find(p=>p.id===ME.id)){send({t:'join',id:ME.id,name:ME.name,look:ME.look});return}show('lobbyCard');renderLobby()}}
   else if(m.t==='full'){NET.got=true;$('mainNote').textContent='That room is full or already playing.';NET.tr.close();NET.tr=null;NET.role='solo'}
   else if(m.t==='start'){startMatch(m.roster,m.len,m.diff,m.map)}
-  else if(m.t==='state'&&G)applyState(m)}}
+  else if(m.t==='state'&&G)applyState(m)
+  else if(m.t==='bye'){if(G)hostGone();else{NET.tr.close();NET.tr=null;NET.role='solo';show('mainCard');$('mainNote').textContent='The host closed the room.'}}}}
 function hostStart(){const hum=NET.players.slice();const roster=buildRoster(hum,NET.cfg,!!NET.cfg.bots);
  send({t:'start',roster,len:NET.cfg.len,diff:NET.cfg.diff,map:NET.cfg.map||0});startMatch(roster,NET.cfg.len,NET.cfg.diff,NET.cfg.map||0)}
 function packState(){const b=G.ball,r=v=>Math.round(v*100)/100;
@@ -337,7 +338,7 @@ function applyState(m){G.ph=m.ph;G.cd=m.cd;G.t=m.tm;G.sc=m.sc;G.ot=m.ot;G.msg=m.
 function startMatch(roster,len,diff,map){applyMap(map||0);if(prev){prev.root.visible=false;prev.shadow.visible=false}newGame(roster,len,diff);G.diff=diff;G.hit=0;
  for(const c of G.cars){c.mesh=mkCarMesh(c.team,c.name,c.look)}
  $('scr').hidden=true;$('hud').hidden=false;lastGoalN=0;prevCd=-1;AC();cv.tabIndex=0;try{cv.focus()}catch(e){}}
-function leave(){if(NET.tr){send({t:'leave',id:ME.id});clearInterval(NET.hb);NET.tr.close()}}
+function leave(){if(NET.tr){send(NET.role==='host'?{t:'bye'}:{t:'leave',id:ME.id});clearInterval(NET.hb);NET.tr.close();NET.tr=null}}
 // ---------------- audio + fx
 let actx=null;function AC(){try{actx=actx||new(window.AudioContext||window.webkitAudioContext)()}catch(e){}}
 function beep(f,d,ty,v){if(!actx)return;try{const o=actx.createOscillator(),g=actx.createGain();o.type=ty||'sine';o.frequency.value=f;g.gain.value=v||.08;
@@ -403,16 +404,22 @@ let last=0,acc=0,sendT=0,inT=0;
 function frame(t){const dt=Math.min(.05,(t-last)/1000||0);last=t;
  const w=cv.clientWidth,h=cv.clientHeight;if(w&&(cv.width!==Math.floor(w*R.getPixelRatio())||cv.height!==Math.floor(h*R.getPixelRatio()))){R.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()}
  if(G&&G.cars[0].mesh){
-  const me=mine();
-  if(NET.role!=='client'){const li=localIn();me.in=li;if(jumpN>me.jumpSeen){me.jumpReq=true;me.jumpSeen=jumpN}
-   acc+=dt;while(acc>=1/60){stepGame(1/60);acc-=1/60}
-   if(G.goalN!==lastGoalN){lastGoalN=G.goalN;goalFx(G.lastGoal)}
-   if(NET.role==='host'&&(sendT-=dt)<=0){sendT=.05;send(packState())}}
-  else{if((inT-=dt)<=0){inT=.033;send({t:'in',id:ME.id,in:localIn(),j:jumpN})}
-   if(G.lastRecv&&performance.now()-G.lastRecv>5000&&G.ph!=='over'){G.ph='over';G.win=me.team;G.hostLeft=true;}}
   syncMeshes(dt);updateCamera(dt);hud()}
  if(!G&&prev){const a=t/2000;cam.position.set(Math.cos(a)*9,3.2,Math.sin(a)*9);cam.lookAt(Math.sin(a)*(innerWidth>=1000?3.4:0),.9,-Math.cos(a)*(innerWidth>=1000?3.4:0))}
  updFx(dt);R.render(scene,cam);requestAnimationFrame(frame)}
+// ---------------- simulation + network pump (runs on a worker timer so a background tab keeps playing)
+let lastPump=performance.now();
+function hostGone(){if(!G||G.ph==='over')return;G.ph='over';G.win=mine().team;G.hostLeft=true}
+function pump(){const now=performance.now(),dt=Math.min(.1,(now-lastPump)/1000);lastPump=now;
+ if(!G||!G.cars[0].mesh||dt<=0)return;const me=mine();
+ if(NET.role!=='client'){const li=localIn();me.in=li;if(jumpN>me.jumpSeen){me.jumpReq=true;me.jumpSeen=jumpN}
+  acc+=dt;while(acc>=1/60){stepGame(1/60);acc-=1/60}
+  if(G.goalN!==lastGoalN){lastGoalN=G.goalN;goalFx(G.lastGoal)}
+  if(NET.role==='host'&&(sendT-=dt)<=0){sendT=.05;send(packState())}}
+ else{if((inT-=dt)<=0){inT=.033;send({t:'in',id:ME.id,in:localIn(),j:jumpN})}
+  if(G.lastRecv&&now-G.lastRecv>15000)hostGone()}}
+try{const w=new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},16)'],{type:'text/javascript'})));w.onmessage=pump}catch(e){setInterval(pump,16)}
+document.addEventListener('visibilitychange',()=>{if(G&&!document.hidden)G.lastRecv=performance.now();lastPump=performance.now()});
 // ---------------- menu wiring
 function startSolo(){ME.name=$('nm').value.trim()||'Player';NET={role:'solo',tr:null,players:[],cfg:{},host:ME.id,code:''};
  const size=+$('sz').value,roster=buildRoster([{id:ME.id,name:ME.name,team:0,look:ME.look}],{size},true);startMatch(roster,+$('ln').value,+$('df').value,+$('mp').value)}
